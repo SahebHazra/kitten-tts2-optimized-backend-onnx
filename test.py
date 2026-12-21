@@ -1,213 +1,576 @@
-import json
-import time
 import argparse
+import json
+import math
+import re
+import time
+import unicodedata
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 import soundfile as sf
+from phonemizer import phonemize as _phonemize
 
-from misaki import en
 
-# ================= CONFIG =================
+# ============================================================
+# PATHS AND DEFAULTS
+# ============================================================
 
 ROOT = Path(__file__).resolve().parent
-MODELS = ROOT / "models"
-OUTPUT = ROOT / "output"
 
-RATE = 24000
-THREADS = 2
+CONFIG_FILE = ROOT / "config.json"
+VOCAB_FILE = ROOT / "vocab.json"
+MODELS_DIR = ROOT / "models"
+OUTPUT_DIR = ROOT / "output"
 
-VOICES = {
-    "en": [
-        "eleanor", "martha", "serena", "iris", "grace",
-        "edith", "otis", "vincent", "max", "danny"
-    ],
-    "hi": ["priya", "ananya", "arjun", "vikram"]
+DEFAULT_THREADS = 2
+DEFAULT_SPEED = 1.0
+
+
+# ============================================================
+# PHONEME NORMALIZATION
+# ============================================================
+
+FOLD = {
+    "\u032a": "",
+    "\u0329": "",
+    "\u030d": "",
+    "\u032f": "",
+    "\u026d": "l",
+    "\u026b": "l",
+    "\u0275": "ø",
+    "\u03b5": "ɛ",
+    "\u0005": "",
+    "\u0006": "",
+    "\u0007": "",
+    "\u0008": "",
+    "{": "",
+    "}": "",
+    "[": "",
+    "]": "",
+    "¿": "",
+    "¡": "",
+    "\u202f": " ",
 }
 
-# ================= ARGUMENTS =================
 
-parser = argparse.ArgumentParser(description="Kitten TTS 2 Nano ONNX")
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
-parser.add_argument("--lang", choices=["en", "hi"], default="en")
-parser.add_argument("--model", choices=["int4", "int8"], default="int4")
-parser.add_argument("--voice", default="max")
-parser.add_argument("--speed", type=float, default=1.0)
-parser.add_argument("--threads", type=int, default=2)
-parser.add_argument("--text", required=True)
-parser.add_argument("--output", default=None)
-
-args = parser.parse_args()
-
-LANG = args.lang
-MODEL = args.model
-VOICE = args.voice
-SPEED = args.speed
-
-if VOICE not in VOICES[LANG]:
-    raise ValueError(
-        f"Invalid voice '{VOICE}' for {LANG}. "
-        f"Available: {VOICES[LANG]}"
-    )
-
-# ================= ASSET PATHS =================
-
-MODEL_FILE = (
-    MODELS / LANG / MODEL /
-    (
-        f"kitten_tts_2_nano_{LANG}_int4.onnx"
-        if MODEL == "int4"
-        else f"kitten_tts_2_nano_{LANG}.onnx"
-    )
-)
-
-VOICE_FILE = MODELS / LANG / f"voices_{LANG}.npz"
-VOCAB_FILE = ROOT / "vocab.json"
-
-for path in [MODEL_FILE, VOICE_FILE, VOCAB_FILE]:
+def load_json(path: Path):
     if not path.is_file():
-        raise FileNotFoundError(f"Missing asset: {path}")
+        raise FileNotFoundError(f"File not found: {path}")
 
-OUTPUT.mkdir(parents=True, exist_ok=True)
+    with path.open("r", encoding="utf-8") as file:
+        return json.load(file)
 
-OUT_FILE = Path(args.output) if args.output else (
-    OUTPUT / f"kitten_{LANG}_{MODEL}_{VOICE}.wav"
-)
 
-# ================= VOCABULARY =================
+def load_configuration(language: str, model_type: str):
+    config = load_json(CONFIG_FILE)
+    vocab = load_json(VOCAB_FILE)
 
-with open(VOCAB_FILE, encoding="utf-8") as f:
-    vocab = json.load(f)
+    if language not in config["languages"]:
+        raise ValueError(
+            f"Unsupported language: {language}\n"
+            f"Available: {list(config['languages'].keys())}"
+        )
 
-# ================= VOICE =================
+    lang_config = config["languages"][language]
 
-with np.load(VOICE_FILE) as f:
-    if VOICE not in f.files:
-        raise ValueError(f"Voice unavailable. Found: {f.files}")
+    if model_type not in lang_config["model_files"]:
+        raise ValueError(
+            f"Unsupported model type: {model_type}\n"
+            f"Available: {list(lang_config['model_files'].keys())}"
+        )
 
-    voice = f[VOICE].copy()
+    model_name = lang_config["model"]
+    model_config = config["models"][model_name]
+    albert = model_config["architecture"]["albert"]
 
-# ================= PHONEMIZATION =================
-
-if LANG == "en":
-    g2p = en.G2P(trf=False)
-    result = g2p(args.text)
-
-    ph = (result[0] if isinstance(result, tuple) else result).strip()
-
-    FOLD = {
-        "\u032a": "", "\u0329": "", "\u030d": "", "\u032f": "",
-        "\u026d": "l", "\u026b": "l", "\u0275": "ø",
-        "\u03b5": "ɛ", "\x05": "", "\x06": "", "\x07": "",
-        "\x08": "", "{": "", "}": "", "[": "", "]": "",
-        "¿": "", "¡": "", "\u202f": " "
-    }
-
-    for a, b in FOLD.items():
-        ph = ph.replace(a, b)
-
-else:
-    raise NotImplementedError(
-        "Hindi frontend has not yet been connected. "
-        "Hindi model and voice assets are detected, but need "
-        "the exact Hindi phonemization code from the Colab experiment."
+    model_path = (
+        MODELS_DIR
+        / language
+        / model_type
+        / lang_config["model_files"][model_type]
     )
 
-# ================= TOKENIZATION =================
+    voice_path = MODELS_DIR / language / lang_config["voices"]
 
-ids = [0] + [
-    vocab.get(c, vocab.get(",", 3) if c in "()" else None)
-    for c in ph
-]
+    if not model_path.is_file():
+        raise FileNotFoundError(f"ONNX model not found: {model_path}")
 
-unknown = [c for c, i in zip(ph, ids[1:]) if i is None]
-ids = [i for i in ids if i is not None] + [10, 0]
+    if not voice_path.is_file():
+        raise FileNotFoundError(f"Voice file not found: {voice_path}")
 
-if unknown:
-    print("Unknown symbols:", sorted(set(unknown)))
-
-if len(ids) <= 3:
-    raise ValueError("No valid phoneme tokens")
-
-print("\nPhonemes:", ph)
-print("Tokens:", len(ids))
-
-# ================= ONNX SESSION =================
-
-opt = ort.SessionOptions()
-opt.intra_op_num_threads = args.threads
-opt.inter_op_num_threads = 1
-opt.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-opt.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-
-print("\nLoading:", MODEL_FILE)
-
-start = time.perf_counter()
-
-sess = ort.InferenceSession(
-    str(MODEL_FILE),
-    opt,
-    providers=["CPUExecutionProvider"]
-)
-
-load_time = time.perf_counter() - start
-
-# ================= SYNTHESIS =================
-
-style = voice[min(len(ids)-1, len(voice)-1)][None].astype(np.float32)
-
-start = time.perf_counter()
-
-audio, durations = sess.run(
-    ["waveform", "durations"],
-    {
-        "input_ids": np.array([ids], dtype=np.int64),
-        "style": style,
-        "speed": np.array([SPEED], dtype=np.float32)
+    return {
+        "config": config,
+        "vocab": vocab,
+        "language_config": lang_config,
+        "model_config": model_config,
+        "model_path": model_path,
+        "voice_path": voice_path,
+        "bos_id": int(albert["bos_token_id"]),
+        "eos_id": int(albert["eos_token_id"]),
+        "pad_id": int(albert["pad_token_id"]),
+        "vocab_size": int(albert["vocab_size"]),
+        "sample_rate": int(config.get("sample_rate", 24000)),
     }
-)
 
-infer_time = time.perf_counter() - start
 
-# ================= AUDIO PROCESSING =================
+# ============================================================
+# PHONEMIZER
+# ============================================================
 
-audio = np.asarray(audio, dtype=np.float32).reshape(-1)
-durations = np.asarray(durations).reshape(-1)
+def phonemize(text: str, language: str) -> str:
+    text = text.strip()
 
-spf = max(1, round(len(audio) / max(int(durations.sum()), 1)))
+    if not text:
+        raise ValueError("Input text is empty.")
 
-lead = max(0, int(durations[0])-1) * spf
-tail = max(0, int(durations[-1])-1) * spf
+    text = re.sub(r"[^\S\n]+", " ", text)
 
-if lead + tail + spf < len(audio):
-    audio = audio[lead:len(audio)-tail if tail else len(audio)]
+    language_code = {
+        "en": "en-us",
+        "hi": "hi",
+    }[language]
 
-audio = np.clip(audio, -1, 1)
+    try:
+        result = _phonemize(
+            text,
+            language=language_code,
+            backend="espeak",
+            strip=True,
+            preserve_punctuation=True,
+            with_stress=True,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            "eSpeak phonemization failed.\n"
+            "Make sure eSpeak NG and the Python phonemizer package "
+            "are installed.\n"
+            "Ubuntu: sudo apt install espeak-ng\n"
+            "Python: python -m pip install phonemizer"
+        ) from exc
 
-fade = min(120, len(audio)//8)
+    if not result:
+        raise RuntimeError("The phonemizer returned empty output.")
 
-if fade:
-    audio[:fade] *= np.linspace(0, 1, fade)
-    audio[-fade:] *= np.linspace(1, 0, fade)
+    result = unicodedata.normalize("NFC", result)
 
-# ================= SAVE =================
+    for source, replacement in FOLD.items():
+        result = result.replace(source, replacement)
 
-sf.write(str(OUT_FILE), audio, RATE, subtype="PCM_16")
+    return result
 
-duration = len(audio) / RATE
-rtf = infer_time / duration if duration else 0
 
-# ================= RESULTS =================
+# ============================================================
+# TEXT -> TOKEN IDS
+# ============================================================
 
-print("\n========== KITTEN TTS 2 NANO ==========")
-print("Language:   ", LANG)
-print("Model:      ", MODEL.upper())
-print("Voice:      ", VOICE)
-print("Threads:    ", args.threads)
-print("Load time:  ", f"{load_time:.3f}s")
-print("Inference:  ", f"{infer_time:.3f}s")
-print("Audio:      ", f"{duration:.2f}s")
-print("RTF:        ", f"{rtf:.3f}x")
-print("Output:     ", OUT_FILE)
-print("=======================================")
+def text_to_tokens(
+    text: str,
+    language: str,
+    vocab: dict,
+    bos_id: int,
+    eos_id: int,
+    vocab_size: int,
+    strict: bool = False,
+):
+    phonemes = phonemize(text, language)
+
+    print("\nPhonemes:")
+    print(phonemes)
+
+    tokens = [bos_id]
+    unknown = []
+
+    for char in phonemes:
+        # Match the previous Kitten pipeline's punctuation handling.
+        if char in "()":
+            char = ","
+
+        if char in vocab:
+            token_id = int(vocab[char])
+
+            if not 0 <= token_id < vocab_size:
+                raise ValueError(
+                    f"Invalid vocabulary ID {token_id} for {char!r}"
+                )
+
+            tokens.append(token_id)
+        else:
+            unknown.append(char)
+
+    if unknown:
+        unknown_text = "".join(sorted(set(unknown)))
+
+        message = (
+            f"Unknown phoneme characters skipped: {unknown_text!r}"
+        )
+
+        if strict:
+            raise ValueError(message)
+
+        print(f"\n[WARNING] {message}")
+
+    if len(tokens) == 1:
+        raise ValueError("No valid phoneme tokens were generated.")
+
+    tokens.append(eos_id)
+
+    return tokens
+
+
+# ============================================================
+# ONNX SESSION
+# ============================================================
+
+def create_session(model_path: Path, threads: int):
+    options = ort.SessionOptions()
+
+    options.graph_optimization_level = (
+        ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    )
+
+    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+
+    options.enable_cpu_mem_arena = True
+    options.enable_mem_pattern = True
+
+    session = ort.InferenceSession(
+        str(model_path),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
+
+    print("\nONNX Runtime:")
+    print(f"  Provider: {session.get_providers()[0]}")
+    print(f"  Threads:  {threads}")
+
+    print("\nModel inputs:")
+    for item in session.get_inputs():
+        print(f"  {item.name}: {item.shape}")
+
+    print("\nModel outputs:")
+    for item in session.get_outputs():
+        print(f"  {item.name}: {item.shape}")
+
+    return session
+
+
+# ============================================================
+# VOICE
+# ============================================================
+
+def load_voice(voice_path: Path, voice_name: str):
+    with np.load(voice_path, allow_pickle=False) as voices:
+        available = list(voices.files)
+
+        if voice_name not in available:
+            raise ValueError(
+                f"Unknown voice: {voice_name}\n"
+                f"Available voices: {available}"
+            )
+
+        voice = np.asarray(
+            voices[voice_name],
+            dtype=np.float32,
+        )
+
+    if voice.ndim < 2:
+        raise ValueError(
+            f"Unexpected voice embedding shape: {voice.shape}"
+        )
+
+    print(f"\nVoice: {voice_name}")
+    print(f"Voice shape: {voice.shape}")
+
+    return voice
+
+
+# ============================================================
+# AUDIO
+# ============================================================
+
+def normalize_audio(audio: np.ndarray):
+    audio = np.asarray(audio, dtype=np.float32).squeeze()
+
+    if audio.size == 0:
+        raise RuntimeError("The model generated empty audio.")
+
+    if not np.all(np.isfinite(audio)):
+        raise RuntimeError("Generated audio contains NaN or infinity.")
+
+    peak = float(np.max(np.abs(audio)))
+
+    if peak > 1e-8:
+        audio = (audio / peak) * 0.95
+
+    return audio
+
+
+# ============================================================
+# SYNTHESIS
+# ============================================================
+
+def synthesize(args):
+    total_start = time.perf_counter()
+
+    settings = load_configuration(
+        args.lang,
+        args.model,
+    )
+
+    vocab = settings["vocab"]
+
+    print("========================================")
+    print("       KITTEN TTS 2 NANO - CPU")
+    print("========================================")
+    print(f"Language: {args.lang}")
+    print(f"Model:    {args.model}")
+    print(f"ONNX:     {settings['model_path'].name}")
+    print(f"Sample:   {settings['sample_rate']} Hz")
+    print(f"Speed:    {args.speed}")
+
+    voice = load_voice(
+        settings["voice_path"],
+        args.voice,
+    )
+
+    tokens = text_to_tokens(
+        text=args.text,
+        language=args.lang,
+        vocab=vocab,
+        bos_id=settings["bos_id"],
+        eos_id=settings["eos_id"],
+        vocab_size=settings["vocab_size"],
+        strict=args.strict_phonemes,
+    )
+
+    print(f"\nToken count: {len(tokens)}")
+
+    if len(tokens) > args.max_tokens:
+        raise ValueError(
+            f"Text is too long: {len(tokens)} tokens. "
+            f"Maximum allowed: {args.max_tokens}"
+        )
+
+    input_ids = np.asarray(
+        [tokens],
+        dtype=np.int64,
+    )
+
+    # Kitten TTS 2 Nano selects the style row based on token length.
+    style_index = min(
+        len(tokens) - 1,
+        voice.shape[0] - 1,
+    )
+
+    style = voice[style_index:style_index + 1]
+
+    speed = np.asarray(
+        [args.speed],
+        dtype=np.float32,
+    )
+
+    session = create_session(
+        settings["model_path"],
+        args.threads,
+    )
+
+    input_names = {
+        item.name for item in session.get_inputs()
+    }
+
+    required_inputs = {"input_ids", "style", "speed"}
+    missing = required_inputs - input_names
+
+    if missing:
+        raise RuntimeError(
+            f"Unexpected model inputs. Missing: {sorted(missing)}"
+        )
+
+    feed = {
+        "input_ids": input_ids,
+        "style": style,
+        "speed": speed,
+    }
+
+    print("\nRunning inference...")
+
+    inference_start = time.perf_counter()
+
+    output_names = [
+        item.name for item in session.get_outputs()
+    ]
+
+    output_values = session.run(None, feed)
+
+    inference_time = time.perf_counter() - inference_start
+
+    outputs = dict(zip(output_names, output_values))
+
+    waveform_name = next(
+        (
+            name for name in output_names
+            if "waveform" in name.lower()
+        ),
+        None,
+    )
+
+    if waveform_name is None:
+        raise RuntimeError(
+            f"Could not identify waveform output. "
+            f"Available outputs: {output_names}"
+        )
+
+    audio = normalize_audio(outputs[waveform_name])
+
+    duration = len(audio) / settings["sample_rate"]
+
+    output_path = Path(args.output)
+
+    if not output_path.is_absolute():
+        output_path = ROOT / output_path
+
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    sf.write(
+        str(output_path),
+        audio,
+        settings["sample_rate"],
+        subtype="PCM_16",
+    )
+
+    total_time = time.perf_counter() - total_start
+
+    rtf = inference_time / duration
+    
+    print("\n========================================")
+    print("               COMPLETE")
+    print("========================================")
+    print(f"Saved:           {output_path}")
+    print(f"Audio:           {duration:.2f}s")
+    print(f"Inference:       {inference_time:.2f}s")
+    print(f"Total:           {total_time:.2f}s")
+    print(f"Inference RTF:   {rtf:.3f}")
+    print(f"Inference speed: {1 / rtf:.2f}x realtime")
+    print(f"Realtime speed:  {duration / max(total_time, 1e-8):.2f}x")
+    print("========================================")
+
+
+# ============================================================
+# CLI
+# ============================================================
+
+def positive_int(value):
+    number = int(value)
+
+    if number < 1:
+        raise argparse.ArgumentTypeError(
+            "Value must be greater than zero."
+        )
+
+    return number
+
+
+def positive_float(value):
+    number = float(value)
+
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError(
+            "Value must be a finite number greater than zero."
+        )
+
+    return number
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Lightweight Kitten TTS 2 Nano ONNX CPU inference"
+    )
+
+    parser.add_argument(
+        "--lang",
+        choices=["en", "hi"],
+        default="en",
+        help="Language (default: en)",
+    )
+
+    parser.add_argument(
+        "--model",
+        choices=["int4", "int8"],
+        default="int4",
+        help="Quantized model (default: int4)",
+    )
+
+    parser.add_argument(
+        "--voice",
+        default="max",
+        help="Voice name",
+    )
+
+    parser.add_argument(
+        "--speed",
+        type=positive_float,
+        default=DEFAULT_SPEED,
+        help="Speech speed (default: 1.0)",
+    )
+
+    parser.add_argument(
+        "--threads",
+        type=positive_int,
+        default=DEFAULT_THREADS,
+        help="ONNX CPU threads (default: 2)",
+    )
+
+    parser.add_argument(
+        "--text",
+        default=None,
+        help="Text to synthesize",
+    )
+
+    parser.add_argument(
+        "--output",
+        default="output/output.wav",
+        help="Output WAV path",
+    )
+
+    parser.add_argument(
+        "--max-tokens",
+        type=positive_int,
+        default=510,
+        help="Maximum phoneme token count",
+    )
+
+    parser.add_argument(
+        "--strict-phonemes",
+        action="store_true",
+        help="Stop instead of skipping unknown phoneme characters",
+    )
+
+    args = parser.parse_args()
+
+    if args.text is None:
+        args.text = input("\nEnter text:\n> ")
+
+    if not args.text.strip():
+        parser.error("Text cannot be empty.")
+
+    try:
+        synthesize(args)
+    except KeyboardInterrupt:
+        print("\nCancelled.")
+    except Exception as exc:
+        print(f"\n[ERROR] {exc}")
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
