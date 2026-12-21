@@ -8,6 +8,9 @@ from phonemizer import phonemize as _phonemize
 from kitten_config import FOLD
 
 
+DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+
+
 class UnknownTokenTracker:
     """Record words Misaki cannot resolve on its first pass."""
 
@@ -21,24 +24,34 @@ class UnknownTokenTracker:
 
 
 class EspeakWordFallback:
-    """Use eSpeak only for the individual token Misaki cannot resolve."""
+    """Use eSpeak only for the individual token Misaki cannot resolve.
+
+    Devanagari tokens are sent to the Hindi eSpeak voice; other unresolved
+    tokens are sent to the English eSpeak voice.
+    """
 
     def __call__(self, token):
         word = getattr(token, "text", str(token)).strip()
         if not word:
             return "", 1
 
-        # Do not send non-Latin script to the English voice.
-        if not word.isascii():
-            raise ValueError(
-                f"Misaki cannot process non-English token {word!r}; "
-                "use the matching language model with --lang hi for Hindi."
+        if DEVANAGARI_RE.search(word):
+            language_code = "hi"
+            language_name = "Hindi"
+        else:
+            language_code = "en-us"
+            language_name = "English"
+
+        phonemes = _espeak_result(word, language_code).strip()
+        if not phonemes:
+            raise RuntimeError(
+                f"eSpeak {language_name} returned no phonemes for {word!r}."
             )
 
-        phonemes = _espeak_result(word, "en-us").strip()
-        if not phonemes:
-            raise RuntimeError(f"eSpeak returned no phonemes for {word!r}.")
-        print(f"[G2P] eSpeak word fallback: {word!r} -> {phonemes}")
+        print(
+            f"[G2P] eSpeak {language_name} word fallback: "
+            f"{word!r} -> {phonemes}"
+        )
         return phonemes, 1
 
 
@@ -81,7 +94,7 @@ def phonemize(text: str, language: str, english_frontend: str = "misaki") -> str
 
     if language == "en" and english_frontend == "misaki":
         # First pass: Misaki handles the complete sentence and reports any
-        # tokens it cannot resolve. Nothing is sent to eSpeak at this stage.
+        # tokens it cannot resolve. No eSpeak call is made on this pass.
         tracker = UnknownTokenTracker()
         try:
             result = _misaki_result(text, tracker)
@@ -98,17 +111,21 @@ def phonemize(text: str, language: str, english_frontend: str = "misaki") -> str
             raise RuntimeError(
                 "Misaki English phonemization failed before word-level "
                 f"fallback could run: {type(exc).__name__}: {exc}. "
-                "Check that the input is English; use --lang hi for Hindi."
+                "If the input contains Hindi, check that the Hindi words "
+                "are being passed through Misaki's fallback callback."
             ) from exc
 
-        # Second pass: Misaki phonemizes the sentence again. Its fallback
-        # callback invokes eSpeak only for each unresolved token, so all
-        # successfully recognized words remain Misaki phonemes.
+        # Second pass: Misaki processes the full sentence again. Its fallback
+        # callback sends only unresolved tokens to the appropriate eSpeak
+        # voice (Hindi for Devanagari, English otherwise).
         try:
             result = _misaki_result(text, EspeakWordFallback())
             if not result:
                 raise RuntimeError("Misaki returned empty output.")
-            print("[G2P] Word-level eSpeak fallback completed; Misaki retained for the rest.")
+            print(
+                "[G2P] Word-level eSpeak fallback completed; "
+                "Misaki retained for all resolved words."
+            )
             return _normalize_phonemes(result)
         except Exception as exc:
             raise RuntimeError(
