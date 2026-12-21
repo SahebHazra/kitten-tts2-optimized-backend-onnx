@@ -43,13 +43,20 @@ Hindi:
     python main.py --lang hi --model int4 --voice priya \
         --text "नमस्ते।"
 
-English fallback order (default):
-    1. Misaki G2P first pass.
-    2. If Misaki reports unresolved words or raises an error, retry Misaki
-       with conditional letter-name spelling for unresolved alphabetic words.
-    3. If the patched Misaki retry still fails, use eSpeak English.
+English word-level fallback (default):
+    1. Misaki phonemizes the complete sentence.
+    2. Misaki reports unresolved tokens to the fallback callback.
+    3. eSpeak phonemizes only those individual unresolved words.
+    4. The fallback phonemes are inserted into Misaki's sentence output.
+       All successfully recognized words retain Misaki phonemes.
 
-Choose eSpeak for English directly:
+No whole-sentence eSpeak retry is performed in the default Misaki mode.
+If Misaki itself raises an error on unsupported script (for example Hindi
+Devanagari in an English run), the program reports the error instead of
+switching the entire sentence to eSpeak. Use --lang hi with the Hindi model
+for Hindi text.
+
+Choose eSpeak for all English text directly:
     python main.py --lang en --english-frontend espeak \
         --text "Hello there."
 
@@ -63,7 +70,3 @@ This is a modular split of the uploaded test3.py pipeline. It retains the
 same model/config/vocabulary paths, INT4/INT8 choices, Misaki/eSpeak
 selection, Hindi eSpeak path, FOLD normalization, token handling,
 ONNX CPU settings, voice selection, and audio output behavior.
-
-English G2P uses a three-stage fallback: normal Misaki, a conditional
-Misaki retry with letter-name spelling for unresolved alphabetic tokens,
-then eSpeak English if the retry fails. Hindi continues to use eSpeak.
