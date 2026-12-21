@@ -3,8 +3,8 @@
 import argparse
 import math
 
-from kitten_config import DEFAULT_SPEED, DEFAULT_THREADS
-from tts_engine import synthesize
+from backend.kitten_config import DEFAULT_SPEED, DEFAULT_THREADS
+from backend.tts_engine import synthesize
 
 
 def positive_int(value):

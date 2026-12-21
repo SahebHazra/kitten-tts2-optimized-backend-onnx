@@ -7,8 +7,8 @@ import numpy as np
 import onnxruntime as ort
 import soundfile as sf
 
-from kitten_config import ROOT, load_configuration
-from text_processor import text_to_tokens
+from backend.kitten_config import ROOT, load_configuration
+from backend.text_processor import text_to_tokens
 
 
 def create_session(model_path: Path, threads: int):

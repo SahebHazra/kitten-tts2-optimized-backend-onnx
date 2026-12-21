@@ -5,7 +5,7 @@ import unicodedata
 
 from phonemizer import phonemize as _phonemize
 
-from kitten_config import FOLD
+from backend.kitten_config import FOLD
 
 
 class PatchThenEspeakFallback:
