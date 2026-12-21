@@ -8,26 +8,6 @@ from phonemizer import phonemize as _phonemize
 from kitten_config import FOLD
 
 
-class LetterNameFallback:
-    """Spell unresolved alphabetic English tokens using letter names."""
-
-    LETTER_PHONEMES = {
-        "a": "ˈA", "b": "bˈi", "c": "sˈi", "d": "dˈi",
-        "e": "ˈi", "f": "ˈɛf", "g": "ʤˈi", "h": "ˈAʧ",
-        "i": "ˈI", "j": "ʤˈA", "k": "kˈA", "l": "ˈɛl",
-        "m": "ˈɛm", "n": "ˈɛn", "o": "ˈO", "p": "pˈi",
-        "q": "kˈju", "r": "ˈɑɹ", "s": "ˈɛs", "t": "tˈi",
-        "u": "jˈu", "v": "vˈi", "w": "dˈʌbəl jˈu",
-        "x": "ˈɛks", "y": "wˈI", "z": "zˈi",
-    }
-
-    def __call__(self, token):
-        word = getattr(token, "text", str(token))
-        if word and word.isalpha():
-            return " ".join(self.LETTER_PHONEMES[c.lower()] for c in word), 1
-        return "", 1
-
-
 class UnknownTokenTracker:
     """Record words Misaki cannot resolve on its first pass."""
 
@@ -38,6 +18,28 @@ class UnknownTokenTracker:
         word = getattr(token, "text", str(token))
         self.tokens.append(word)
         return "", 1
+
+
+class EspeakWordFallback:
+    """Use eSpeak only for the individual token Misaki cannot resolve."""
+
+    def __call__(self, token):
+        word = getattr(token, "text", str(token)).strip()
+        if not word:
+            return "", 1
+
+        # Do not send non-Latin script to the English voice.
+        if not word.isascii():
+            raise ValueError(
+                f"Misaki cannot process non-English token {word!r}; "
+                "use the matching language model with --lang hi for Hindi."
+            )
+
+        phonemes = _espeak_result(word, "en-us").strip()
+        if not phonemes:
+            raise RuntimeError(f"eSpeak returned no phonemes for {word!r}.")
+        print(f"[G2P] eSpeak word fallback: {word!r} -> {phonemes}")
+        return phonemes, 1
 
 
 def _misaki_result(text: str, fallback) -> str:
@@ -78,70 +80,53 @@ def phonemize(text: str, language: str, english_frontend: str = "misaki") -> str
     text = re.sub(r"[^\S\n]+", " ", text)
 
     if language == "en" and english_frontend == "misaki":
+        # First pass: Misaki handles the complete sentence and reports any
+        # tokens it cannot resolve. Nothing is sent to eSpeak at this stage.
         tracker = UnknownTokenTracker()
-        first_error = None
-
-        # Pass 1: let Misaki handle the text normally while tracking words
-        # that would otherwise be silently dropped as unknown.
         try:
             result = _misaki_result(text, tracker)
             if not tracker.tokens:
                 print("[G2P] Misaki succeeded on the first pass.")
                 return _normalize_phonemes(result)
+
+            unique_tokens = list(dict.fromkeys(tracker.tokens))
             print(
                 "[G2P] Misaki left unresolved token(s): "
-                + ", ".join(repr(item) for item in tracker.tokens)
+                + ", ".join(repr(item) for item in unique_tokens)
             )
         except Exception as exc:
-            first_error = exc
-            print(
-                "[G2P] Misaki first pass failed: "
-                f"{type(exc).__name__}: {exc}"
-            )
+            raise RuntimeError(
+                "Misaki English phonemization failed before word-level "
+                f"fallback could run: {type(exc).__name__}: {exc}. "
+                "Check that the input is English; use --lang hi for Hindi."
+            ) from exc
 
-        # Pass 2: conditionally patch unresolved alphabetic words with
-        # letter-name pronunciations, then retry Misaki.
+        # Second pass: Misaki phonemizes the sentence again. Its fallback
+        # callback invokes eSpeak only for each unresolved token, so all
+        # successfully recognized words remain Misaki phonemes.
         try:
-            result = _misaki_result(text, LetterNameFallback())
-            if result:
-                print("[G2P] Conditional patch succeeded; using Misaki output.")
-                return _normalize_phonemes(result)
-            raise RuntimeError("Misaki returned empty output after patching.")
-        except Exception as patch_error:
-            print(
-                "[G2P] Conditional patch/retry failed: "
-                f"{type(patch_error).__name__}: {patch_error}"
-            )
-
-        # Pass 3: final fallback. This also handles non-Latin input that
-        # Misaki's English frontend cannot process (for example Devanagari).
-        try:
-            result = _espeak_result(text, "en-us")
-            print("[G2P] Using eSpeak English fallback.")
+            result = _misaki_result(text, EspeakWordFallback())
+            if not result:
+                raise RuntimeError("Misaki returned empty output.")
+            print("[G2P] Word-level eSpeak fallback completed; Misaki retained for the rest.")
             return _normalize_phonemes(result)
         except Exception as exc:
-            detail = (
-                f"Misaki first pass: {type(first_error).__name__}: {first_error}; "
-                if first_error is not None else ""
-            )
             raise RuntimeError(
-                "Misaki and its conditional patch both failed, and eSpeak "
-                "English fallback also failed. " + detail +
-                f"eSpeak error: {type(exc).__name__}: {exc}.\n"
-                "Make sure eSpeak NG and the Python phonemizer package are installed.\n"
-                "Ubuntu: sudo apt install espeak-ng\n"
+                "Word-level eSpeak fallback failed: "
+                f"{type(exc).__name__}: {exc}. "
+                "Make sure eSpeak NG and the Python phonemizer package are installed. "
+                "Ubuntu: sudo apt install espeak-ng; "
                 "Python: python -m pip install phonemizer"
             ) from exc
 
-    # Hindi remains on eSpeak. Explicit English eSpeak mode also comes here.
+    # Hindi and explicitly selected English eSpeak mode.
     language_code = "en-us" if language == "en" else "hi"
     try:
         result = _espeak_result(text, language_code)
     except Exception as exc:
         raise RuntimeError(
             "eSpeak phonemization failed. Make sure eSpeak NG and the Python "
-            "phonemizer package are installed.\n"
-            "Ubuntu: sudo apt install espeak-ng\n"
+            "phonemizer package are installed. Ubuntu: sudo apt install espeak-ng; "
             "Python: python -m pip install phonemizer"
         ) from exc
 
