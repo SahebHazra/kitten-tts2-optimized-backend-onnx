@@ -42,7 +42,7 @@ def main():
         "--english-frontend",
         choices=["misaki", "espeak"],
         default="misaki",
-        help="English frontend: Misaki with conditional letter-name patch, then eSpeak fallback; Hindi uses eSpeak",
+        help="English G2P frontend (default: misaki); Hindi always uses eSpeak",
     )
     parser.add_argument(
         "--model",
