@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# This file lives in backend/, while config.json, vocab.json, and models/
+# live in the project root.
+ROOT = Path(__file__).resolve().parent.parent
 
 CONFIG_FILE = ROOT / "config.json"
 VOCAB_FILE = ROOT / "vocab.json"
@@ -14,25 +16,25 @@ DEFAULT_THREADS = 2
 DEFAULT_SPEED = 1.0
 
 FOLD = {
-    "\u032a": "",
-    "\u0329": "",
-    "\u030d": "",
-    "\u032f": "",
-    "\u026d": "l",
-    "\u026b": "l",
-    "\u0275": "ø",
-    "\u03b5": "ɛ",
-    "\u0005": "",
-    "\u0006": "",
-    "\u0007": "",
-    "\u0008": "",
+    "\\u032a": "",
+    "\\u0329": "",
+    "\\u030d": "",
+    "\\u032f": "",
+    "\\u026d": "l",
+    "\\u026b": "l",
+    "\\u0275": "ø",
+    "\\u03b5": "ɛ",
+    "\\u0005": "",
+    "\\u0006": "",
+    "\\u0007": "",
+    "\\u0008": "",
     "{": "",
     "}": "",
     "[": "",
     "]": "",
     "¿": "",
     "¡": "",
-    "\u202f": " ",
+    "\\u202f": " ",
 }
 
 
@@ -50,7 +52,7 @@ def load_configuration(language: str, model_type: str):
 
     if language not in config["languages"]:
         raise ValueError(
-            f"Unsupported language: {language}\n"
+            f"Unsupported language: {language}\\n"
             f"Available: {list(config['languages'].keys())}"
         )
 
@@ -58,7 +60,7 @@ def load_configuration(language: str, model_type: str):
 
     if model_type not in lang_config["model_files"]:
         raise ValueError(
-            f"Unsupported model type: {model_type}\n"
+            f"Unsupported model type: {model_type}\\n"
             f"Available: {list(lang_config['model_files'].keys())}"
         )
 
