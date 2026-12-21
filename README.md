@@ -1,22 +1,24 @@
-Kitten TTS 2 Nano - split Python project
-========================================
+Kitten TTS 2 Nano - optimized ONNX CPU backend
+================================================
 
-FILES
------
-main.py             CLI arguments and application entry point.
-kitten_config.py    Project paths, defaults, FOLD map, JSON/config loading.
-text_processor.py   Misaki/eSpeak phonemization and vocabulary tokenization.
-tts_engine.py       ONNX session, voice loading, audio normalization/synthesis.
+PROJECT STRUCTURE
+-----------------
+main.py                 CLI arguments and application entry point.
+backend/
+    kitten_config.py    Project paths, defaults, FOLD map, JSON/config loading.
+    text_processor.py   Misaki/eSpeak phonemization and vocabulary tokenization.
+    tts_engine.py       ONNX session, voice loading, audio normalization/synthesis.
 
-KEEP THESE ORIGINAL ASSETS
---------------------------
-Place the Python files beside the existing:
+Project assets remain at the repository root:
     config.json
     vocab.json
     models/
-    output/   (created automatically if needed)
+    g2p/
+    output/              Created automatically when needed.
 
-The existing models/ directory structure is not changed.
+The backend modules are imported as the `backend` package. Python 3.3+
+supports this layout as an implicit namespace package, so an
+`backend/__init__.py` file is optional.
 
 INSTALLATION
 ------------
@@ -55,6 +57,8 @@ against the unmodified eSpeak output before deciding whether to keep it.
 
 RUN
 ---
+Run from the repository root.
+
 Interactive:
     python main.py
 
@@ -76,7 +80,7 @@ Choose output path, speed, or thread count:
 
 NOTES
 -----
-This is a modular split of the Kitten TTS 2 Nano CPU pipeline. It retains
-the model/config/vocabulary paths, INT4/INT8 choices, Hindi eSpeak path,
-FOLD normalization, token handling, ONNX CPU settings, voice selection,
-and audio output behavior.
+The backend resolves project assets relative to the repository root, not
+the backend/ directory. Keep config.json, vocab.json, and models/ in their
+existing root-level locations. Run the application with `python main.py`
+from the repository root.
