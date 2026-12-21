@@ -122,7 +122,7 @@ def load_configuration(language: str, model_type: str):
 # PHONEMIZER
 # ============================================================
 
-def phonemize(text: str, language: str) -> str:
+def phonemize(text: str, language: str, english_frontend: str = "misaki") -> str:
     text = text.strip()
 
     if not text:
@@ -130,28 +130,47 @@ def phonemize(text: str, language: str) -> str:
 
     text = re.sub(r"[^\S\n]+", " ", text)
 
-    language_code = {
-        "en": "en-us",
-        "hi": "hi",
-    }[language]
+    if language == "en" and english_frontend == "misaki":
+        try:
+            from misaki import en
 
-    try:
-        result = _phonemize(
-            text,
-            language=language_code,
-            backend="espeak",
-            strip=True,
-            preserve_punctuation=True,
-            with_stress=True,
-        )
-    except Exception as exc:
-        raise RuntimeError(
-            "eSpeak phonemization failed.\n"
-            "Make sure eSpeak NG and the Python phonemizer package "
-            "are installed.\n"
-            "Ubuntu: sudo apt install espeak-ng\n"
-            "Python: python -m pip install phonemizer"
-        ) from exc
+            g2p = en.G2P(trf=False)
+            g2p_result = g2p(text)
+
+            # Misaki returns (phonemes, tokens); keep only phonemes.
+            result = (
+                g2p_result[0]
+                if isinstance(g2p_result, tuple)
+                else g2p_result
+            )
+            result = str(result).strip()
+        except Exception as exc:
+            raise RuntimeError(
+                "Misaki English phonemization failed.\n"
+                "Install it in this Python environment with:\n"
+                "python -m pip install misaki==0.7.4"
+            ) from exc
+
+    else:
+        language_code = "en-us" if language == "en" else "hi"
+
+        try:
+            result = _phonemize(
+                text,
+                language=language_code,
+                backend="espeak",
+                strip=True,
+                preserve_punctuation=True,
+                with_stress=False,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "eSpeak phonemization failed.\n"
+                "Make sure eSpeak NG and the Python phonemizer package "
+                "are installed.\n"
+                "Ubuntu: sudo apt install espeak-ng\n"
+                "Python: python -m pip install phonemizer"
+            ) from exc
 
     if not result:
         raise RuntimeError("The phonemizer returned empty output.")
@@ -176,8 +195,9 @@ def text_to_tokens(
     eos_id: int,
     vocab_size: int,
     strict: bool = False,
+    english_frontend: str = "misaki",
 ):
-    phonemes = phonemize(text, language)
+    phonemes = phonemize(text, language, english_frontend)
 
     print("\nPhonemes:")
     print(phonemes)
@@ -330,6 +350,10 @@ def synthesize(args):
     print("       KITTEN TTS 2 NANO - CPU")
     print("========================================")
     print(f"Language: {args.lang}")
+    if args.lang == "en":
+        print(f"English G2P: {args.english_frontend}")
+    else:
+        print("G2P:         eSpeak")
     print(f"Model:    {args.model}")
     print(f"ONNX:     {settings['model_path'].name}")
     print(f"Sample:   {settings['sample_rate']} Hz")
@@ -348,6 +372,7 @@ def synthesize(args):
         eos_id=settings["eos_id"],
         vocab_size=settings["vocab_size"],
         strict=args.strict_phonemes,
+        english_frontend=args.english_frontend,
     )
 
     print(f"\nToken count: {len(tokens)}")
@@ -501,6 +526,13 @@ def main():
         choices=["en", "hi"],
         default="en",
         help="Language (default: en)",
+    )
+
+    parser.add_argument(
+        "--english-frontend",
+        choices=["misaki", "espeak"],
+        default="misaki",
+        help="English G2P frontend (default: misaki); Hindi always uses eSpeak",
     )
 
     parser.add_argument(
