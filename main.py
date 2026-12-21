@@ -9,21 +9,17 @@ from tts_engine import synthesize
 
 def positive_int(value):
     number = int(value)
-
     if number < 1:
         raise argparse.ArgumentTypeError("Value must be greater than zero.")
-
     return number
 
 
 def positive_float(value):
     number = float(value)
-
     if not math.isfinite(number) or number <= 0:
         raise argparse.ArgumentTypeError(
             "Value must be a finite number greater than zero."
         )
-
     return number
 
 
@@ -31,7 +27,6 @@ def main():
     parser = argparse.ArgumentParser(
         description="Lightweight Kitten TTS 2 Nano ONNX CPU inference"
     )
-
     parser.add_argument(
         "--lang",
         choices=["en", "hi"],
@@ -42,7 +37,10 @@ def main():
         "--english-frontend",
         choices=["misaki", "espeak"],
         default="misaki",
-        help="English frontend: Misaki with conditional letter-name patch, then eSpeak fallback; Hindi uses eSpeak",
+        help=(
+            "English frontend: Misaki first, with eSpeak used only for "
+            "unresolved words; or use eSpeak for the whole text. Hindi uses eSpeak."
+        ),
     )
     parser.add_argument(
         "--model",
@@ -82,10 +80,8 @@ def main():
     )
 
     args = parser.parse_args()
-
     if args.text is None:
         args.text = input("\nEnter text:\n> ")
-
     if not args.text.strip():
         parser.error("Text cannot be empty.")
 
