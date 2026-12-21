@@ -10,7 +10,7 @@ tts_engine.py       ONNX session, voice loading, audio normalization/synthesis.
 
 KEEP THESE ORIGINAL ASSETS
 --------------------------
-Place the four Python files beside your existing:
+Place the Python files beside the existing:
     config.json
     vocab.json
     models/
@@ -20,15 +20,26 @@ The existing models/ directory structure is not changed.
 
 INSTALLATION
 ------------
-Use the Python environment where your current Kitten TTS 2 dependencies
-are installed. The script needs:
+Use the Python environment where the Kitten TTS 2 dependencies are installed:
     numpy
     onnxruntime
     soundfile
     phonemizer
-    misaki==0.7.4  (for the Misaki English frontend)
+    misaki==0.7.4
 
-Hindi continues to use eSpeak, as in the uploaded script.
+Hindi uses eSpeak directly. English defaults to Misaki with a staged
+word-level fallback.
+
+ENGLISH FALLBACK FLOW
+---------------------
+1. Misaki phonemizes the sentence.
+2. If Misaki cannot resolve an individual word, the local pronunciation
+   patch is tried for that word.
+3. If the patch is empty or fails vocabulary validation, eSpeak is tried
+   for that word only.
+4. If neither fallback produces phonemes supported by vocab.json, that
+   word is skipped and a warning is printed. Misaki continues with the
+   remaining sentence; there is no whole-sentence eSpeak retry.
 
 RUN
 ---
@@ -43,7 +54,7 @@ Hindi:
     python main.py --lang hi --model int4 --voice priya \
         --text "नमस्ते।"
 
-Choose eSpeak for English explicitly:
+Choose eSpeak for the complete English sentence explicitly:
     python main.py --lang en --english-frontend espeak \
         --text "Hello there."
 
@@ -53,11 +64,7 @@ Choose output path, speed, or thread count:
 
 NOTES
 -----
-This is a modular split of the uploaded test3.py pipeline. It retains the
-same model/config/vocabulary paths, INT4/INT8 choices, Misaki/eSpeak
-selection, Hindi eSpeak path, FOLD normalization, token handling,
-ONNX CPU settings, voice selection, and audio output behavior.
-
-The Misaki exception now includes the original exception type and message
-instead of incorrectly suggesting that every failure means Misaki is
-missing. No word-level fallback has been added yet.
+This is a modular split of the Kitten TTS 2 Nano CPU pipeline. It retains
+the model/config/vocabulary paths, INT4/INT8 choices, Hindi eSpeak path,
+FOLD normalization, token handling, ONNX CPU settings, voice selection,
+and audio output behavior.
