@@ -37,9 +37,21 @@ ENGLISH FALLBACK FLOW
    patch is tried for that word.
 3. If the patch is empty or fails vocabulary validation, eSpeak is tried
    for that word only.
-4. If neither fallback produces phonemes supported by vocab.json, that
+4. eSpeak language wrappers such as (hi) and (enus) are removed. Long-vowel
+   marks are omitted and nasalized vowels are approximated as vowel + n.
+   The result is checked against vocab.json before being accepted.
+5. If neither fallback produces phonemes supported by vocab.json, that
    word is skipped and a warning is printed. Misaki continues with the
    remaining sentence; there is no whole-sentence eSpeak retry.
+
+EXPERIMENTAL eSPEAK NORMALIZATION
+---------------------------------
+The test branch experiments with converting eSpeak IPA output into a
+Kitten-compatible approximation. For example, (hi)hɛ̃(enus) becomes hɛn,
+and kɛːseː becomes kɛse, subject to vocabulary validation. This is not a
+true conversion into Misaki's phoneme system: nasalization and vowel length
+are approximated and may change pronunciation. Compare generated audio
+against the unmodified eSpeak output before deciding whether to keep it.
 
 RUN
 ---

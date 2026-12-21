@@ -35,6 +35,29 @@ class PatchThenEspeakFallback:
             phonemes = phonemes.replace(source, replacement)
         return phonemes
 
+    def _normalize_espeak(self, phonemes):
+        """Convert eSpeak's wrapped IPA into a Kitten-friendly approximation.
+
+        eSpeak may surround a word with language tags such as (hi) and
+        (enus). Those are metadata, not phonemes. The English Kitten model
+        also has no language-switch mechanism, so remove the wrappers and
+        conservatively normalize length/nasalization before vocab validation.
+        """
+        phonemes = unicodedata.normalize("NFD", str(phonemes or "").strip())
+        phonemes = re.sub(r"\([a-z]{2,8}\)", "", phonemes)
+
+        # Approximate IPA features with ordinary phoneme sequences used by
+        # the English model: nasalized vowels become vowel + /n/, and vowel
+        # length is omitted. Vocabulary validation below rejects unknowns.
+        phonemes = re.sub(r"([aeiouɑæɛɪɔʊəɐ])\u0303", r"\1n", phonemes)
+        phonemes = phonemes.replace("ː", "")
+        phonemes = phonemes.replace("ɐ", "ə")
+        phonemes = unicodedata.normalize("NFC", phonemes)
+
+        for source, replacement in FOLD.items():
+            phonemes = phonemes.replace(source, replacement)
+        return phonemes
+
     def _valid(self, phonemes):
         return bool(phonemes) and all(
             char.isspace() or char in self.vocab_chars for char in phonemes
@@ -75,9 +98,13 @@ class PatchThenEspeakFallback:
         else:
             reason = "eSpeak returned no usable pronunciation"
 
-        spoken = self._normalize(spoken)
+        raw_spoken = spoken
+        spoken = self._normalize_espeak(spoken)
         if self._valid(spoken):
-            print(f"[G2P] eSpeak fallback accepted: {word!r} -> {spoken}")
+            print(
+                f"[G2P] eSpeak fallback accepted: {word!r} -> {spoken} "
+                f"(normalized from {raw_spoken!r})"
+            )
             return spoken, 1
 
         self.skipped.append(word)
