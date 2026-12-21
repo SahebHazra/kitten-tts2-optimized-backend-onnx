@@ -44,12 +44,12 @@ class PatchThenEspeakFallback:
         conservatively normalize length/nasalization before vocab validation.
         """
         phonemes = unicodedata.normalize("NFD", str(phonemes or "").strip())
-        phonemes = re.sub(r"\\([a-z]{2,8}\\)", "", phonemes)
+        phonemes = re.sub(r"\([a-z]{2,8}\)", "", phonemes)
 
         # Approximate IPA features with ordinary phoneme sequences used by
         # the English model: nasalized vowels become vowel + /n/, and vowel
         # length is omitted. Vocabulary validation below rejects unknowns.
-        phonemes = re.sub(r"([aeiouɑæɛɪɔʊəɐ])\\u0303", r"\\1n", phonemes)
+        phonemes = re.sub(r"([aeiouɑæɛɪɔʊəɐ])\u0303", r"\1n", phonemes)
         phonemes = phonemes.replace("ː", "")
         phonemes = phonemes.replace("ɐ", "ə")
         phonemes = unicodedata.normalize("NFC", phonemes)
